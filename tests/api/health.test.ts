@@ -36,4 +36,14 @@ describe("GET /api/health", () => {
     expect((await res.json()).checks.database.ok).toBe(false);
     spy.mockRestore();
   });
+
+  it("reports 503 when Horizon is on a different network than we sign for", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ network_passphrase: "Public Global Stellar Network ; September 2015" }))
+    );
+    const res = await GET();
+    expect(res.status).toBe(503);
+    expect((await res.json()).network).toBe("testnet");
+  });
 });

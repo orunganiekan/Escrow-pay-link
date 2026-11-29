@@ -146,6 +146,12 @@ Vendor accounts (permanent, 1 per vendor) and Buyer accounts (ephemeral/one-use,
    - Signs with `TREASURY` keypair **and** `signWithPrivy(tx, privyWalletId, newPub)`, then submits to Horizon.
    - Reserve math: `1.0 XLM` base + `0.5 XLM` NGN trustline + `0.5 XLM` claimable balance reserve + `1.0 XLM` fee headroom = **`3.0 XLM`**.
 
+### 5.2a Network Selection, Transaction Submission & Balance Alerts
+- **Network (`config.ts`):** `STELLAR_NETWORK=testnet|mainnet` picks the passphrase and default Horizon (`horizon-testnet.stellar.org` / `horizon.stellar.org`). `STELLAR_HORIZON_URL` and `STELLAR_NETWORK_PASSPHRASE` override them; a passphrase belonging to the *other* network throws at startup, and `/api/health` fails if Horizon's `network_passphrase` differs from ours. `STELLAR_BASE_FEE` (default `1000` testnet / `10000` mainnet stroops) and `STELLAR_TX_TIMEOUT_SECONDS` (default `20`, under the 30s route `maxDuration`) are env-tunable. `scripts/bootstrap.ts` refuses to run on Mainnet.
+- **No shared-sequence collisions (`submit.ts` → `submitPlatformTransaction`):** every TREASURY / ISSUER / ESCROW transaction runs inside a Postgres `pg_advisory_xact_lock` (`src/server/locks.ts`), which serialises across all serverless instances, survives crashes (released with the DB transaction) and works behind Neon's PgBouncer pooler. With `STELLAR_CHANNEL_SECRETS` set (`scripts/create-channels.ts`), the tx source is the first free channel account and the platform account only authorises the operations (`source: opSource`), giving N parallel transactions per ledger. Each attempt reloads the account; `tx_bad_seq` and unconfirmed-expired txs are rebuilt up to 3 times.
+- **Horizon 504s (`submitAndConfirm`):** a 504 / 5xx / dropped connection is treated as *unknown*, never as failure. The helper polls `GET /transactions/{hash}` and re-submits the **same signed envelope** (idempotent: its sequence can only be consumed once) until it is in a ledger or its `maxTime` passes; only then is a rebuild allowed. This prevents double mints/escrows when a slow ledger used to look like an error to `confirmOrderPayment`. Buyer-sourced txs (`create`, `refund`) use `submitAndConfirm` directly.
+- **Low-XLM alerts (`balances.ts`, `GET /api/cron/stellar-balances`):** computes *spendable* XLM (`balance − (2 + subentries + sponsoring − sponsored) × 0.5 − selling liabilities`) for TREASURY, ISSUER, ESCROW and each channel against `*_MIN_XLM` thresholds (defaults: TREASURY 300 / 50, ISSUER 10 / 5, ESCROW 20 / 5, CHANNEL 5 / 2 XLM on mainnet / testnet). Below threshold it raises `sendOpsAlert` (structured error log + `ALERT_WEBHOOK_URL` + email to `ALERT_EMAIL`/`ADMIN_EMAIL`) and returns 503. Vercel Cron calls it daily (`vercel.json`, `Authorization: Bearer $CRON_SECRET`); Pro plans or an external monitor can call it hourly.
+
 ### 5.3 `EscrowService` Interface & `ClaimableBalanceEscrow`
 
 ```ts
@@ -372,6 +378,7 @@ stateDiagram-v2
 | `not-found.tsx`, `error.tsx`, `loading.tsx` | All | Warm Editorial 404, error recovery boundary, and route-level loading skeletons (`/dashboard`, `/p/[slug]`, `/o/[token]`) |
 
 ### API Endpoints
+- `GET /api/cron/stellar-balances` *(Vercel Cron, `Bearer $CRON_SECRET`; low-XLM alerts for TREASURY/ISSUER/ESCROW/channels, 503 when low)*
 - `GET /api/health` *(public uptime probe: `SELECT 1` on Postgres + Horizon reachability, 3s timeout each; 200 when both pass, 503 otherwise; no business data)*
 - `GET/POST /api/auth/[...path]` *(Neon Auth proxy)*
 - `POST /api/vendor/onboarding`
@@ -417,7 +424,24 @@ LOG_LEVEL="info"
 # Release Code Encryption & HMAC (AES-256-GCM, 64 hex chars / 32 bytes)
 ENCRYPTION_KEY="<64-char hex (32 bytes)>"
 
-# Stellar Testnet Platform Accounts (from scripts/bootstrap.ts)
+# Stellar network (testnet | mainnet) + optional overrides and channel pool
+STELLAR_NETWORK="testnet"
+STELLAR_HORIZON_URL=""
+STELLAR_NETWORK_PASSPHRASE=""
+STELLAR_BASE_FEE=""
+STELLAR_TX_TIMEOUT_SECONDS="20"
+STELLAR_CHANNEL_SECRETS=""
+
+# Low-XLM alerts (GET /api/cron/stellar-balances)
+CRON_SECRET="<random 32+ char string>"
+TREASURY_MIN_XLM=""
+ISSUER_MIN_XLM=""
+ESCROW_MIN_XLM=""
+CHANNEL_MIN_XLM=""
+ALERT_WEBHOOK_URL=""
+ALERT_EMAIL=""
+
+# Stellar Platform Accounts (Testnet: from scripts/bootstrap.ts)
 TREASURY_SECRET="S..."
 ISSUER_SECRET="S..."
 ESCROW_SECRET="S..."

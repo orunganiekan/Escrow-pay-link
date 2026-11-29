@@ -1,13 +1,11 @@
+import "./load-env";
 import assert from "node:assert/strict";
-import { config as loadEnv } from "dotenv";
 import {
   createPrivyStellarAccount,
   getNgnBalance,
 } from "../src/server/stellar/accounts";
 import { ClaimableBalanceEscrow } from "../src/server/stellar/escrow";
 
-loadEnv({ path: ".env.local" });
-loadEnv({ path: ".env" });
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));

@@ -6,11 +6,9 @@
  * Sends a sample buyer OTP email through the same provider selection production
  * uses (Gmail SMTP -> Resend). When Resend is configured, also lists its domains.
  */
-import { config as loadEnv } from "dotenv";
+import "./load-env";
 import { sendBuyerOtpEmail } from "../src/server/email";
 
-loadEnv({ path: ".env.local" });
-loadEnv({ path: ".env" });
 
 async function main() {
   const to = process.argv[2];

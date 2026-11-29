@@ -2,52 +2,45 @@ import { Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 import {
   getHorizon,
   getNgnAsset,
-  getPlatformKeypair,
   isHorizonNotFound,
   STELLAR_BASE_FEE,
   STELLAR_NETWORK_PASSPHRASE,
   STELLAR_TX_TIMEOUT_SECONDS,
-  submitStellarTransaction,
 } from "./config";
 import { createPrivyStellarWallet, signTransactionWithPrivy } from "./privy";
+import { submitPlatformTransaction } from "./submit";
 
 const STARTING_BALANCE_XLM = "3";
 
 /**
- * Provisions a Privy Stellar wallet, activates it on Stellar Testnet with 3 XLM
- * from TREASURY, and establishes the platform NGN trustline in one atomic tx.
+ * Provisions a Privy Stellar wallet, activates it with 3 XLM from TREASURY, and establishes the platform NGN trustline in one atomic tx.
  */
 export async function createPrivyStellarAccount(): Promise<{
   publicKey: string;
   privyWalletId: string;
 }> {
   const { privyWalletId, publicKey } = await createPrivyStellarWallet();
-  const treasury = getPlatformKeypair("TREASURY");
-  const horizon = getHorizon();
-  const treasuryAccount = await horizon.loadAccount(treasury.publicKey());
+  const ngnAsset = getNgnAsset();
 
-  const tx = new TransactionBuilder(treasuryAccount, {
-    fee: STELLAR_BASE_FEE,
-    networkPassphrase: STELLAR_NETWORK_PASSPHRASE,
-  })
-    .addOperation(
-      Operation.createAccount({
-        destination: publicKey,
-        startingBalance: STARTING_BALANCE_XLM,
+  await submitPlatformTransaction({
+    role: "TREASURY",
+    build: ({ account, opSource }) =>
+      new TransactionBuilder(account, {
+        fee: STELLAR_BASE_FEE,
+        networkPassphrase: STELLAR_NETWORK_PASSPHRASE,
       })
-    )
-    .addOperation(
-      Operation.changeTrust({
-        asset: getNgnAsset(),
-        source: publicKey,
-      })
-    )
-    .setTimeout(STELLAR_TX_TIMEOUT_SECONDS)
-    .build();
-
-  tx.sign(treasury);
-  await signTransactionWithPrivy(tx, privyWalletId, publicKey);
-  await submitStellarTransaction(tx);
+        .addOperation(
+          Operation.createAccount({
+            source: opSource,
+            destination: publicKey,
+            startingBalance: STARTING_BALANCE_XLM,
+          })
+        )
+        .addOperation(Operation.changeTrust({ asset: ngnAsset, source: publicKey }))
+        .setTimeout(STELLAR_TX_TIMEOUT_SECONDS)
+        .build(),
+    cosign: (tx) => signTransactionWithPrivy(tx, privyWalletId, publicKey),
+  });
 
   return { publicKey, privyWalletId };
 }

@@ -4,26 +4,79 @@ import {
   Keypair,
   Networks,
   NotFoundError,
-  Transaction,
 } from "@stellar/stellar-sdk";
 
 export type PlatformRole = "TREASURY" | "ISSUER" | "ESCROW";
 
-export const STELLAR_NETWORK_PASSPHRASE = Networks.TESTNET;
-export const HORIZON_URL =
-  process.env.STELLAR_HORIZON_URL || "https://horizon-testnet.stellar.org";
+export type StellarNetwork = "testnet" | "mainnet";
+
+const NETWORK_DEFAULTS: Record<StellarNetwork, { passphrase: string; horizonUrl: string }> = {
+  testnet: { passphrase: Networks.TESTNET, horizonUrl: "https://horizon-testnet.stellar.org" },
+  mainnet: { passphrase: Networks.PUBLIC, horizonUrl: "https://horizon.stellar.org" },
+};
+
+/**
+ * Resolves the Stellar network from the environment so Mainnet can be toggled
+ * without code changes:
+ *   STELLAR_NETWORK=testnet|mainnet   (default testnet; "public" is accepted for mainnet)
+ *   STELLAR_HORIZON_URL               (optional override, e.g. a dedicated Horizon provider)
+ *   STELLAR_NETWORK_PASSPHRASE        (optional override; must match the chosen network)
+ */
+export function resolveStellarNetwork(env: Record<string, string | undefined> = process.env): {
+  network: StellarNetwork;
+  passphrase: string;
+  horizonUrl: string;
+} {
+  const raw = (env.STELLAR_NETWORK ?? "testnet").trim().toLowerCase();
+  const network: StellarNetwork | null =
+    raw === "testnet" ? "testnet" : raw === "mainnet" || raw === "public" ? "mainnet" : null;
+  if (!network) {
+    throw new Error(`Invalid STELLAR_NETWORK "${env.STELLAR_NETWORK}". Use "testnet" or "mainnet".`);
+  }
+
+  const defaults = NETWORK_DEFAULTS[network];
+  const passphrase = env.STELLAR_NETWORK_PASSPHRASE?.trim() || defaults.passphrase;
+  const otherNetwork = network === "mainnet" ? "testnet" : "mainnet";
+  if (passphrase === NETWORK_DEFAULTS[otherNetwork].passphrase) {
+    // Signing for one network while pointing at the other would make every tx fail with tx_bad_auth.
+    throw new Error(
+      `STELLAR_NETWORK_PASSPHRASE is the ${otherNetwork} passphrase but STELLAR_NETWORK=${network}.`
+    );
+  }
+
+  return {
+    network,
+    passphrase,
+    horizonUrl: (env.STELLAR_HORIZON_URL?.trim() || defaults.horizonUrl).replace(/\/+$/, ""),
+  };
+}
+
+const resolved = resolveStellarNetwork();
+
+export const STELLAR_NETWORK: StellarNetwork = resolved.network;
+export const STELLAR_NETWORK_PASSPHRASE = resolved.passphrase;
+export const HORIZON_URL = resolved.horizonUrl;
+export const IS_MAINNET = STELLAR_NETWORK === "mainnet";
 export const FRIENDBOT_URL = "https://friendbot.stellar.org";
-export const STELLAR_TX_TIMEOUT_SECONDS = 60;
-export const STELLAR_BASE_FEE = "1000";
+/**
+ * Transaction validity window. Kept well under the 30s route maxDuration so a
+ * 504 can be resolved (poll + resubmit until expiry) inside one request.
+ */
+export const STELLAR_TX_TIMEOUT_SECONDS = Number(process.env.STELLAR_TX_TIMEOUT_SECONDS ?? "20");
+/** Max fee per operation in stroops; raise on Mainnet during surge pricing. */
+export const STELLAR_BASE_FEE = process.env.STELLAR_BASE_FEE?.trim() || (IS_MAINNET ? "10000" : "1000");
 
 let cachedHorizon: Horizon.Server | null = null;
 
 /**
- * Returns a shared Horizon client for Stellar Testnet.
+ * Returns a shared Horizon client for the configured network.
  */
 export function getHorizon(): Horizon.Server {
   if (!cachedHorizon) {
-    cachedHorizon = new Horizon.Server(HORIZON_URL);
+    cachedHorizon = new Horizon.Server(HORIZON_URL, {
+      // Plain-HTTP Horizon is only allowed off Mainnet (e.g. a local quickstart node).
+      allowHttp: !IS_MAINNET && HORIZON_URL.startsWith("http://"),
+    });
   }
   return cachedHorizon;
 }
@@ -72,37 +125,4 @@ export function formatStellarAmount(amount: string | number): string {
 export function isHorizonNotFound(err: unknown): boolean {
   if (err instanceof NotFoundError) return true;
   return (err as { response?: { status?: number } }).response?.status === 404;
-}
-
-/**
- * Submits a signed Stellar transaction and returns its hash, surfacing Horizon result codes on failure.
- */
-export async function submitStellarTransaction(
-  tx: Transaction
-): Promise<string> {
-  try {
-    const res = await getHorizon().submitTransaction(tx);
-    return res.hash;
-  } catch (err: unknown) {
-    const horizonErr = err as {
-      message?: string;
-      response?: {
-        status?: number;
-        data?: {
-          title?: string;
-          detail?: string;
-          extras?: { result_codes?: unknown };
-        };
-      };
-    };
-    const codes = horizonErr.response?.data?.extras?.result_codes;
-    if (codes) {
-      throw new Error(
-        `Stellar tx failed (${JSON.stringify(codes)}): ${
-          horizonErr.response?.data?.detail || horizonErr.message
-        }`
-      );
-    }
-    throw err;
-  }
 }

@@ -179,3 +179,33 @@ export async function sendBuyerOtpEmail(params: {
 
   return sent ? { ok: true, mode: transport.kind } : { ok: false, error: SEND_FAILED_ERROR };
 }
+
+/**
+ * Sends an internal operations email (e.g. low-balance alerts) through the same
+ * provider chain as buyer OTPs. In local dev without a provider it logs instead.
+ */
+export async function sendOpsEmail(params: {
+  to: string;
+  subject: string;
+  text: string;
+  idempotencyKey: string;
+}): Promise<{ ok: boolean; mode: Transport["kind"] }> {
+  const transport = resolveTransport();
+  if (transport.kind === "none") return { ok: false, mode: "none" };
+  if (transport.kind === "dev-console") {
+    console.info(`[DEV OPS EMAIL] to=${params.to} subject=${params.subject}\n${params.text}`);
+    return { ok: true, mode: "dev-console" };
+  }
+
+  const email: OutgoingEmail = {
+    to: params.to,
+    subject: params.subject,
+    text: params.text,
+    html: `<pre style="font-family: ui-monospace, monospace; font-size: 13px; line-height: 1.5; white-space: pre-wrap;">${escapeHtml(params.text)}</pre>`,
+  };
+  const sent =
+    transport.kind === "gmail-smtp"
+      ? await sendViaGmail(transport, email)
+      : await sendViaResend(transport, email, params.idempotencyKey);
+  return { ok: sent, mode: transport.kind };
+}

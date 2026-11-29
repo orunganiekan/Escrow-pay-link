@@ -1,7 +1,7 @@
 import { connection, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { log } from "@/server/log";
-import { HORIZON_URL } from "@/server/stellar/config";
+import { HORIZON_URL, STELLAR_NETWORK, STELLAR_NETWORK_PASSPHRASE } from "@/server/stellar/config";
 
 const CHECK_TIMEOUT_MS = 3_000;
 
@@ -45,6 +45,11 @@ export async function GET() {
     timed(async (signal) => {
       const res = await fetch(HORIZON_URL, { signal, cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      // Guards against STELLAR_HORIZON_URL pointing at a different network than we sign for.
+      const root = (await res.json().catch(() => ({}))) as { network_passphrase?: string };
+      if (root.network_passphrase && root.network_passphrase !== STELLAR_NETWORK_PASSPHRASE) {
+        throw new Error("Horizon network passphrase mismatch");
+      }
     }),
   ]);
 
@@ -65,6 +70,7 @@ export async function GET() {
         database: { ok: database.ok, latencyMs: database.latencyMs },
         horizon: { ok: horizon.ok, latencyMs: horizon.latencyMs },
       },
+      network: STELLAR_NETWORK,
       version: process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 7) ?? "dev",
       time: new Date().toISOString(),
     },

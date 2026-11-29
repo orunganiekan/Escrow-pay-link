@@ -12,9 +12,9 @@ import {
   STELLAR_BASE_FEE,
   STELLAR_NETWORK_PASSPHRASE,
   STELLAR_TX_TIMEOUT_SECONDS,
-  submitStellarTransaction,
 } from "./config";
 import { signTransactionWithPrivy } from "./privy";
+import { submitAndConfirm, submitPlatformTransaction } from "./submit";
 
 export interface EscrowService {
   create(params: {
@@ -59,26 +59,25 @@ export async function mintTestNgn(
   toPublic: string,
   amountNgn: string
 ): Promise<{ txHash: string }> {
-  const issuer = getPlatformKeypair("ISSUER");
-  const horizon = getHorizon();
-  const issuerAccount = await horizon.loadAccount(issuer.publicKey());
-
-  const tx = new TransactionBuilder(issuerAccount, {
-    fee: STELLAR_BASE_FEE,
-    networkPassphrase: STELLAR_NETWORK_PASSPHRASE,
-  })
-    .addOperation(
-      Operation.payment({
-        destination: toPublic,
-        asset: getNgnAsset(),
-        amount: formatStellarAmount(amountNgn),
+  const ngnAsset = getNgnAsset();
+  const { hash: txHash } = await submitPlatformTransaction({
+    role: "ISSUER",
+    build: ({ account, opSource }) =>
+      new TransactionBuilder(account, {
+        fee: STELLAR_BASE_FEE,
+        networkPassphrase: STELLAR_NETWORK_PASSPHRASE,
       })
-    )
-    .setTimeout(STELLAR_TX_TIMEOUT_SECONDS)
-    .build();
-
-  tx.sign(issuer);
-  const txHash = await submitStellarTransaction(tx);
+        .addOperation(
+          Operation.payment({
+            source: opSource,
+            destination: toPublic,
+            asset: ngnAsset,
+            amount: formatStellarAmount(amountNgn),
+          })
+        )
+        .setTimeout(STELLAR_TX_TIMEOUT_SECONDS)
+        .build(),
+  });
   return { txHash };
 }
 
@@ -130,7 +129,7 @@ export class ClaimableBalanceEscrow implements EscrowService {
       params.buyerPrivyWalletId,
       params.buyerPublicKey
     );
-    const txHash = await submitStellarTransaction(tx);
+    const txHash = await submitAndConfirm(tx);
     return { claimableBalanceId, txHash };
   }
 
@@ -144,9 +143,6 @@ export class ClaimableBalanceEscrow implements EscrowService {
     amountNgn: string;
     deadlineUnix: number;
   }): Promise<{ claimableBalanceId: string; txHash: string }> {
-    const issuer = getPlatformKeypair("ISSUER");
-    const horizon = getHorizon();
-    const issuerAccount = await horizon.loadAccount(issuer.publicKey());
     const amount = formatStellarAmount(params.amountNgn);
     const ngnAsset = getNgnAsset();
     const claimants = buildEscrowClaimants(
@@ -154,36 +150,37 @@ export class ClaimableBalanceEscrow implements EscrowService {
       params.deadlineUnix
     );
 
-    const tx = new TransactionBuilder(issuerAccount, {
-      fee: STELLAR_BASE_FEE,
-      networkPassphrase: STELLAR_NETWORK_PASSPHRASE,
-    })
-      .addOperation(
-        Operation.payment({
-          destination: params.buyerPublicKey,
-          asset: ngnAsset,
-          amount,
+    const { hash: txHash, tx } = await submitPlatformTransaction({
+      role: "ISSUER",
+      build: ({ account, opSource }) =>
+        new TransactionBuilder(account, {
+          fee: STELLAR_BASE_FEE,
+          networkPassphrase: STELLAR_NETWORK_PASSPHRASE,
         })
-      )
-      .addOperation(
-        Operation.createClaimableBalance({
-          source: params.buyerPublicKey,
-          asset: ngnAsset,
-          amount,
-          claimants,
-        })
-      )
-      .setTimeout(STELLAR_TX_TIMEOUT_SECONDS)
-      .build();
+          .addOperation(
+            Operation.payment({
+              source: opSource,
+              destination: params.buyerPublicKey,
+              asset: ngnAsset,
+              amount,
+            })
+          )
+          .addOperation(
+            Operation.createClaimableBalance({
+              source: params.buyerPublicKey,
+              asset: ngnAsset,
+              amount,
+              claimants,
+            })
+          )
+          .setTimeout(STELLAR_TX_TIMEOUT_SECONDS)
+          .build(),
+      cosign: (tx) =>
+        signTransactionWithPrivy(tx, params.buyerPrivyWalletId, params.buyerPublicKey),
+    });
 
+    // The balance ID derives from the tx source + sequence actually submitted.
     const claimableBalanceId = tx.getClaimableBalanceId(1);
-    tx.sign(issuer);
-    await signTransactionWithPrivy(
-      tx,
-      params.buyerPrivyWalletId,
-      params.buyerPublicKey
-    );
-    const txHash = await submitStellarTransaction(tx);
     return { claimableBalanceId, txHash };
   }
 
@@ -192,31 +189,31 @@ export class ClaimableBalanceEscrow implements EscrowService {
     destinationPublicKey: string,
     amountNgn: string
   ): Promise<{ txHash: string }> {
-    const escrow = getPlatformKeypair("ESCROW");
-    const horizon = getHorizon();
-    const escrowAccount = await horizon.loadAccount(escrow.publicKey());
-
-    const tx = new TransactionBuilder(escrowAccount, {
-      fee: STELLAR_BASE_FEE,
-      networkPassphrase: STELLAR_NETWORK_PASSPHRASE,
-    })
-      .addOperation(
-        Operation.claimClaimableBalance({
-          balanceId: claimableBalanceId,
+    const ngnAsset = getNgnAsset();
+    const { hash: txHash } = await submitPlatformTransaction({
+      role: "ESCROW",
+      build: ({ account, opSource }) =>
+        new TransactionBuilder(account, {
+          fee: STELLAR_BASE_FEE,
+          networkPassphrase: STELLAR_NETWORK_PASSPHRASE,
         })
-      )
-      .addOperation(
-        Operation.payment({
-          destination: destinationPublicKey,
-          asset: getNgnAsset(),
-          amount: formatStellarAmount(amountNgn),
-        })
-      )
-      .setTimeout(STELLAR_TX_TIMEOUT_SECONDS)
-      .build();
-
-    tx.sign(escrow);
-    const txHash = await submitStellarTransaction(tx);
+          .addOperation(
+            Operation.claimClaimableBalance({
+              source: opSource,
+              balanceId: claimableBalanceId,
+            })
+          )
+          .addOperation(
+            Operation.payment({
+              source: opSource,
+              destination: destinationPublicKey,
+              asset: ngnAsset,
+              amount: formatStellarAmount(amountNgn),
+            })
+          )
+          .setTimeout(STELLAR_TX_TIMEOUT_SECONDS)
+          .build(),
+    });
     return { txHash };
   }
 
@@ -257,7 +254,7 @@ export class ClaimableBalanceEscrow implements EscrowService {
       params.buyerPrivyWalletId,
       params.buyerPublicKey
     );
-    const txHash = await submitStellarTransaction(tx);
+    const txHash = await submitAndConfirm(tx);
     return { txHash };
   }
 

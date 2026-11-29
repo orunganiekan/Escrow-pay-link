@@ -10,6 +10,7 @@ export default auth.middleware({
     "/o",
     "/legal",
     "/api/health",
+    "/api/cron",
     "/api/orders",
     "/api/webhooks",
   ],

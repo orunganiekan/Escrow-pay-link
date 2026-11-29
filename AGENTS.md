@@ -19,11 +19,12 @@ Naira (₦) social-commerce payment links backed by invisible Stellar escrow. Se
 - Dev / build / lint / types: `npm run dev`, `npm run build`, `npm run lint`, `npx tsc --noEmit`
 - Tests: `npm test` (Vitest, offline API/unit), `npm run test:e2e` (Playwright; run `npm run build` first)
 - Prisma: `npx prisma migrate dev`, `npx prisma generate`
-- Stellar scripts: `npx tsx scripts/bootstrap.ts`, `npx tsx scripts/smoke-escrow.ts`
+- Stellar scripts: `npx tsx scripts/bootstrap.ts` (testnet only), `npx tsx scripts/smoke-escrow.ts`, `npx tsx scripts/create-channels.ts <n>`
 
 ## Non-Obvious Constraints & Gotchas
 
 - **Server-only Stellar & Privy:** Keep all `@stellar/stellar-sdk` and Privy signing logic strictly in `src/server/stellar/`. Never import it into Client Components.
+- **Platform-account transactions:** Anything sourced from `TREASURY`/`ISSUER`/`ESCROW` must go through `submitPlatformTransaction` (`src/server/stellar/submit.ts`) and put `source: opSource` on its operations; never `loadAccount` + submit them directly, or concurrent requests collide on `tx_bad_seq`.
 - **Escrow interface:** Route all escrow lifecycle calls through `EscrowService` (`ClaimableBalanceEscrow` for now) so Soroban can replace it without rewriting callers.
 - **No user private keys in Postgres:** Vendor and buyer Stellar keys live in Privy (`chain_type: "stellar"`, Tier 2 `raw_sign`); Postgres stores only `stellarPublic` and `privyWalletId`.
 - **Zero-wallet UX:** Never show crypto/wallet/XLM terminology in buyer or vendor flows—only Naira, delivery windows, Paystack checkout, and the 6-digit release code (chain hashes stay inside the collapsed "Receipt on the chain" panel).

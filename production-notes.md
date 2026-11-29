@@ -65,9 +65,12 @@ Before deploying to Vercel:
 
 ## 7. Stellar Mainnet, Concurrency & Fee Reliability
 
-- **Mainnet Migration:** Switch `src/server/stellar/config.ts` from Testnet/Friendbot to Mainnet with environment-driven network passphrase and Horizon URL.
-- **`TREASURY` Sequence-Number Collisions:** Discovered during `scripts/smoke-escrow.ts` — parallel `createPrivyStellarAccount()` calls sharing `TREASURY` as the transaction source collide on Horizon sequence numbers (`tx_bad_seq` / `504` timeout).
-  - *Production fix:* Serialize `TREASURY`-sourced transactions through a lightweight queue/mutex or maintain a pool of pre-funded sponsor accounts, add low-XLM balance alerts, and handle Horizon `504` responses by polling `extras.hash` before retrying.
+- **Mainnet toggle (done):** `STELLAR_NETWORK=mainnet` (plus ideally a paid `STELLAR_HORIZON_URL`) switches passphrase and Horizon without code changes. Mainnet still needs real platform accounts funded from an exchange/custodian (bootstrap refuses Mainnet), and a real NGN asset or anchor instead of the test `ISSUER` mint (tracked in the Naira rails issue).
+- **`TREASURY` Sequence-Number Collisions (fixed):** Discovered during `scripts/smoke-escrow.ts` — parallel `createPrivyStellarAccount()` calls collided on `tx_bad_seq`. Platform-sourced txs now go through `submitPlatformTransaction`: a Postgres advisory lock per source account (cross-instance), optional channel-account pool for throughput, and rebuild-on-`tx_bad_seq`. Verified against real Postgres 16: one holder per key, N-wide parallelism with N channels, lock released on errors.
+  - *Capacity:* without channels each platform account handles ~1 tx per ledger (~5s); concurrent requests queue for up to 20s (`LockTimeoutError` after that). For launch traffic run `npx tsx scripts/create-channels.ts 5` and set `STELLAR_CHANNEL_SECRETS`.
+- **Horizon `504` (fixed):** `submitAndConfirm` polls the tx hash and re-submits the identical envelope until it is confirmed or expired, so a slow ledger no longer causes a rollback + second mint on retry.
+- **Low-XLM alerts (done):** `GET /api/cron/stellar-balances`, daily via `vercel.json` (Hobby allows only daily crons; use hourly on Pro or an external monitor with the `CRON_SECRET` header). Set `CRON_SECRET`, plus `ALERT_WEBHOOK_URL` and/or `ALERT_EMAIL`.
+- **Remaining risk:** if Vercel kills a request mid-confirmation (`maxDuration`), `confirmOrderPayment` cannot roll back and the order stays `PROCESSING_PAYMENT` even if the escrow landed. A reconciliation job that checks stuck orders against Horizon is the follow-up.
 - **Base Fee Headroom:** Using `1000` stroops (`0.0001 XLM`) instead of `200` stroops avoids drops during Testnet/Mainnet fee spikes.
 
 ---

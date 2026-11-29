@@ -1,4 +1,4 @@
-import { config as loadEnv } from "dotenv";
+import "./load-env";
 import {
   Asset,
   Keypair,
@@ -11,12 +11,10 @@ import {
   isHorizonNotFound,
   STELLAR_BASE_FEE,
   STELLAR_NETWORK_PASSPHRASE,
+  STELLAR_NETWORK,
   STELLAR_TX_TIMEOUT_SECONDS,
-  submitStellarTransaction,
 } from "../src/server/stellar/config";
-
-loadEnv({ path: ".env.local" });
-loadEnv({ path: ".env" });
+import { submitAndConfirm } from "../src/server/stellar/submit";
 
 async function ensureFriendbotFunded(publicKey: string, label: string) {
   const horizon = getHorizon();
@@ -78,11 +76,18 @@ async function ensureEscrowNgnTrustline(escrow: Keypair, issuer: Keypair) {
     .build();
 
   tx.sign(escrow);
-  const hash = await submitStellarTransaction(tx);
+  const hash = await submitAndConfirm(tx);
   console.log(`[bootstrap] ESCROW NGN trustline tx: ${hash}`);
 }
 
 async function main() {
+  if (STELLAR_NETWORK !== "testnet") {
+    console.error(
+      "[bootstrap] Refusing to run on Mainnet: it uses Friendbot and issues a test NGN asset.\n" +
+        "Fund TREASURY / ESCROW from an exchange or custodian, then create channels with scripts/create-channels.ts."
+    );
+    process.exit(1);
+  }
   const treasury = loadOrGenerateKeypair("TREASURY_SECRET");
   const issuer = loadOrGenerateKeypair("ISSUER_SECRET");
   const escrow = loadOrGenerateKeypair("ESCROW_SECRET");
