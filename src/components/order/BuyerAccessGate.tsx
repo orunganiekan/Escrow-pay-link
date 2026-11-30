@@ -36,7 +36,7 @@ export function BuyerAccessGate({
       const { ok, data } = await postJson<{
         ok?: boolean;
         alreadyVerified?: boolean;
-        delivery?: "resend" | "dev-console";
+        delivery?: "gmail-smtp" | "dev-console";
         maskedEmail?: string | null;
         cooldownSeconds?: number;
         retryAfterSeconds?: number;

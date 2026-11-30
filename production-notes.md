@@ -8,8 +8,8 @@ Operational findings, edge cases, hosting checklist, and production-hardening re
 
 Before deploying to Vercel:
 - **Serverless `maxDuration`:** Routes invoking Privy + Stellar Horizon (`POST /api/orders`, `POST /api/vendor/onboarding`, `POST /api/orders/[token]/verify-paystack`, `POST /api/webhooks/paystack`, release, refund, and admin resolve) can take 5–8 seconds per ledger close; export `export const maxDuration = 30` so slow ledgers don't hit Vercel's default 10s timeout.
-- **Environment Variables:** Set all variables from `.env.example` in Vercel with `NEXT_PUBLIC_APP_URL="https://<your-vercel-domain>"` (including `GMAIL_SMTP_USER`/`GMAIL_SMTP_APP_PASSWORD` or `RESEND_API_KEY`/`RESEND_FROM_EMAIL` for cross-device buyer OTP verification on `/o/[token]`).
-- **Buyer OTP Email — status:** `src/server/email.ts` picks a provider in order: **Gmail SMTP** (`GMAIL_SMTP_USER` + `GMAIL_SMTP_APP_PASSWORD`, a Google App Password) → **Resend** (`RESEND_API_KEY`) → console (`[DEV BUYER OTP]`, only when `NODE_ENV !== "production"`). Gmail SMTP from `escrowpay9@gmail.com` is the active interim provider and delivery to non-owner inboxes is verified (`npx tsx scripts/test-email.ts <email>`). Gmail limits: ~500 recipients/day, higher spam-folder risk, possible account lock on automated-looking bursts — move to Resend on a verified custom domain (SPF/DKIM/DMARC; set `RESEND_FROM_EMAIL`, unset the `GMAIL_SMTP_*` vars) before real volume. In production Resend refuses an unset or `@resend.dev` `RESEND_FROM_EMAIL`. **Still to verify on the deployed app:** browser A → browser B unlock, WhatsApp in-app → Chrome/Safari handoff, 45s resend cooldown, 10-min expiry, 5-attempt lock.
+- **Environment Variables:** Set all variables from `.env.example` in Vercel with `NEXT_PUBLIC_APP_URL="https://<your-vercel-domain>"` (including `GMAIL_SMTP_USER`/`GMAIL_SMTP_APP_PASSWORD` for cross-device buyer OTP verification on `/o/[token]`).
+- **Buyer OTP Email — status:** `src/server/email.ts` sends all app email through **Gmail SMTP** (`GMAIL_SMTP_USER` + `GMAIL_SMTP_APP_PASSWORD`, a Google App Password); without it, local dev logs `[DEV BUYER OTP]` to the console and production refuses to send. Delivery from `escrowpay9@gmail.com` to non-owner inboxes is verified (`npx tsx scripts/test-email.ts <email>`). Gmail limits: ~500 recipients/day **shared with Neon Auth's seller emails (§11)**, higher spam-folder risk, possible account lock on automated-looking bursts. **Still to verify on the deployed app:** browser A → browser B unlock, WhatsApp in-app → Chrome/Safari handoff, 45s resend cooldown, 10-min expiry, 5-attempt lock.
 - **Neon Auth Trusted Domain:** Add the deployed Vercel domain under **Neon Console → Auth → Trusted Domains**.
 - **Paystack Webhook URL:** Configure `https://<your-vercel-domain>/api/webhooks/paystack` in **Paystack Dashboard → Settings → API Keys & Webhooks**.
 
@@ -27,8 +27,8 @@ Before deploying to Vercel:
 ## 3. Paystack Checkout & Buyer Identity
 
 - **Strict Email Domain Validation:** Paystack's `/transaction/initialize` rejects synthetic `.test` domains (`"email" must be a valid email`). Requiring a valid `buyerEmail` at checkout (while keeping **zero signup / no password**) ensures buyers receive official Paystack receipts, allows `/o/[token]` recovery if they close WhatsApp's in-app browser, and enables future buyer account linking.
-- **Transactional Order Recovery Emails:** Send an automated confirmation email (via Resend) containing the buyer's `/o/[token]` link and order summary right after checkout/payment so buyers who close WhatsApp's in-app browser can always recover their release code.
-- **Seller Auth Recovery:** Password reset & email-only sign-in via Resend SMTP (tracked in GitHub Issue #1).
+- **Transactional Order Recovery Emails:** Send an automated confirmation email (via Gmail SMTP) containing the buyer's `/o/[token]` link and order summary right after checkout/payment so buyers who close WhatsApp's in-app browser can always recover their release code.
+- **Seller Auth Recovery:** Password reset & email-code sign-in — done; see §11.
 - **Structured Nigerian Delivery Addresses:** Freeform textareas lead to incomplete courier addresses. Collect `street`, `city`, `state` (36 states + FCT), and optional `landmark` / delivery notes, formatted into `Order.buyerAddress`.
 - **Dual Idempotent Confirmation:** Local dev works without ngrok because Paystack redirects to `/o/[token]?verify=1` (triggering `POST /api/orders/[token]/verify-paystack`). In production, also configure `POST /api/webhooks/paystack` in the Paystack Dashboard (`x-paystack-signature` HMAC-SHA512). Both paths share `confirmOrderPayment()`'s atomic `PENDING_PAYMENT -> PROCESSING_PAYMENT` guard.
 
@@ -99,3 +99,16 @@ Not solvable in code. Items to settle with Nigerian fintech counsel before takin
 - **AML/CFT:** confirm whether SCUML registration applies, define KYC tiers for sellers (BVN/NIN before payouts), transaction monitoring thresholds, and 5-year record retention (matches the Privacy Policy).
 - **Consumer protection:** confirm the dispute process meets FCCPC expectations.
 - **Settlement ledger disclosure:** the Privacy Policy and Escrow Agreement disclose the public settlement ledger in neutral terms; confirm counsel is comfortable with this wording under the zero-crypto-UX principle.
+
+## 11. Seller Password Reset & Email-Code Sign-In (Neon Auth + Gmail SMTP)
+
+Code ships `/forgot-password` → `authClient.requestPasswordReset`, `/reset-password` → `authClient.resetPassword`, and an "Email me a code" tab on `/login` (`emailOtp.sendVerificationOtp({ type: "sign-in" })` → `signIn.emailOtp`). `/signup` stays email + password. These emails are sent by the **hosted Neon Auth server**, not by `src/server/email.ts`, so the same Gmail account is configured in the console, per branch:
+
+1. **Neon Console → Auth → Email (custom SMTP):** host `smtp.gmail.com`, port `465` (SSL) or `587` (STARTTLS), username = the Gmail address (`GMAIL_SMTP_USER`), password = the 16-character Google App Password **without spaces**, sender email = that same Gmail address (Gmail rewrites any other From unless it's a verified "Send mail as" alias), sender name `EscrowPay`. Neon's shared sender is dev-only and rate-limited.
+2. **Neon Console → Auth → Plugins:** enable **Email OTP**. Password reset is part of email + password auth.
+3. **Neon Console → Auth → Trusted domains:** add every app origin (prod, previews, `http://localhost:3000`). `requestPasswordReset` sends an absolute `redirectTo` (`<origin>/reset-password`), and untrusted origins are rejected.
+4. **Smoke test:** request a reset for a real seller and use the link; then sign in with an email code.
+
+Neon Auth and the app share one Gmail account, so they share its ~500 recipients/day limit. Revoking or regenerating the App Password breaks both. Update the Vercel env vars **and** the Neon console together.
+
+Email-code sign-in with an unknown email creates a bare Neon Auth user. It has no `Vendor` row, so `/dashboard` sends it to `/onboarding`, the same as a fresh signup. If the console exposes "disable sign-up" for Email OTP, turn it on to keep OTP sign-in only for existing sellers.

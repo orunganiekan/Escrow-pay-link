@@ -6,6 +6,8 @@ export default auth.middleware({
     "/",
     "/login",
     "/signup",
+    "/forgot-password",
+    "/reset-password",
     "/p",
     "/o",
     "/legal",

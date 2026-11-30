@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { generateReleaseCode } from "@/server/crypto";
@@ -62,14 +61,12 @@ export async function POST(
 
   const otp = generateReleaseCode();
   const shortOrderCode = `ORDER #EPL-${order.id.slice(-4).toUpperCase()}`;
-  const challengeId = `${order.id}-${crypto.randomBytes(6).toString("hex")}`;
 
   const sent = await sendBuyerOtpEmail({
     to: order.buyerEmail,
     orderCode: shortOrderCode,
     productName: order.product.name,
     otp,
-    challengeId,
   });
 
   if (!sent.ok) {

@@ -95,7 +95,8 @@ Everything Stellar & Privy lives strictly in `src/server/stellar/`. UI component
 
 ## Next Roadmap
 
-- Password reset & email-only sign-in via Resend SMTP ([Issue #1](https://github.com/orunganiekan/Escrow-pay-link/issues/1)).
+- ~~Password reset & email-only sign-in via custom SMTP ([Issue #1](https://github.com/orunganiekan/Escrow-pay-link/issues/1)).~~ Done in code (`/forgot-password`, `/reset-password`, Email-code sign-in on `/login`); Neon console SMTP setup in `production-notes.md` §11.
+- Sign in with Google (`authClient.signIn.social({ provider: "google" })`) once a Google Cloud OAuth project exists.
 - Direct product image uploads via **Cloudflare R2** (see [`production-notes.md`](./production-notes.md)).
 - Production Naira on-ramp/off-ramp (cNGN / licensed anchor + Paystack Transfers with OTP & BVN name-match refunds).
 - Soroban escrow contract swap behind `EscrowService`, automated post-deadline refund cron, USDC `pathPaymentStrictReceive`, and embeddable seller trust badges.

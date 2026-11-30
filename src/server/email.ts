@@ -10,7 +10,7 @@ function escapeHtml(text: string): string {
 }
 
 export type SendOtpResult =
-  | { ok: true; mode: "gmail-smtp" | "resend" | "dev-console" }
+  | { ok: true; mode: "gmail-smtp" | "dev-console" }
   | { ok: false; error: string };
 
 const NOT_CONFIGURED_ERROR =
@@ -20,44 +20,21 @@ const SEND_FAILED_ERROR = "Could not send verification email right now. Please t
 type OutgoingEmail = { to: string; subject: string; html: string; text: string };
 type Transport =
   | { kind: "gmail-smtp"; user: string; pass: string }
-  | { kind: "resend"; apiKey: string; from: string }
   | { kind: "dev-console" }
   | { kind: "none" };
 
 /**
- * Picks the outgoing email provider:
- *   1. Gmail SMTP (GMAIL_SMTP_USER + GMAIL_SMTP_APP_PASSWORD)
- *   2. Resend (RESEND_API_KEY, with RESEND_FROM_EMAIL on a verified domain in production)
- *   3. Server-console output — local development only, never in production.
+ * All outgoing app email goes through Gmail SMTP with a Google App Password
+ * (GMAIL_SMTP_USER + GMAIL_SMTP_APP_PASSWORD). Without it, local development
+ * logs to the server console instead; production never does.
  */
 function resolveTransport(): Transport {
-  const isProduction = process.env.NODE_ENV === "production";
-
   const gmailUser = process.env.GMAIL_SMTP_USER?.trim();
   const gmailPass = process.env.GMAIL_SMTP_APP_PASSWORD?.replace(/\s+/g, "");
   if (gmailUser && gmailPass) {
     return { kind: "gmail-smtp", user: gmailUser, pass: gmailPass };
   }
-
-  const apiKey = process.env.RESEND_API_KEY?.trim();
-  if (apiKey) {
-    const configuredFrom = process.env.RESEND_FROM_EMAIL?.trim();
-    // Resend's shared onboarding@resend.dev sender only delivers to the Resend
-    // account owner, so in production it would silently lock real buyers out.
-    if (isProduction && (!configuredFrom || /@resend\.dev>?$/i.test(configuredFrom))) {
-      console.error(
-        "[email] RESEND_FROM_EMAIL must use a verified custom domain in production."
-      );
-      return { kind: "none" };
-    }
-    return {
-      kind: "resend",
-      apiKey,
-      from: configuredFrom || "EscrowPay <onboarding@resend.dev>",
-    };
-  }
-
-  return isProduction ? { kind: "none" } : { kind: "dev-console" };
+  return process.env.NODE_ENV === "production" ? { kind: "none" } : { kind: "dev-console" };
 }
 
 let gmailTransporter: Transporter | null = null;
@@ -87,34 +64,6 @@ async function sendViaGmail(
   }
 }
 
-async function sendViaResend(
-  transport: Extract<Transport, { kind: "resend" }>,
-  email: OutgoingEmail,
-  idempotencyKey: string
-): Promise<boolean> {
-  const response = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${transport.apiKey}`,
-      "Content-Type": "application/json",
-      "Idempotency-Key": idempotencyKey,
-    },
-    body: JSON.stringify({
-      from: transport.from,
-      to: [email.to],
-      subject: email.subject,
-      html: email.html,
-      text: email.text,
-    }),
-  });
-  if (!response.ok) {
-    const errText = await response.text().catch(() => "");
-    console.error("[email] Resend send failed:", response.status, errText);
-    return false;
-  }
-  return true;
-}
-
 /**
  * Sends a 6-digit device verification OTP to the buyer's checkout email.
  */
@@ -123,7 +72,6 @@ export async function sendBuyerOtpEmail(params: {
   orderCode: string;
   productName: string;
   otp: string;
-  challengeId: string;
 }): Promise<SendOtpResult> {
   const transport = resolveTransport();
 
@@ -172,10 +120,6 @@ export async function sendBuyerOtpEmail(params: {
     text,
   };
 
-  const sent =
-    transport.kind === "gmail-smtp"
-      ? await sendViaGmail(transport, email)
-      : await sendViaResend(transport, email, `buyer-otp/${params.challengeId}`);
-
+  const sent = await sendViaGmail(transport, email);
   return sent ? { ok: true, mode: transport.kind } : { ok: false, error: SEND_FAILED_ERROR };
 }

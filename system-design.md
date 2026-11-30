@@ -378,7 +378,7 @@ stateDiagram-v2
 - `GET/POST /api/products` *(supports `?page=` & `?limit=`)*
 - `PATCH /api/products/[id]` *(toggle active state)*
 - `POST /api/orders`
-- `POST /api/orders/[token]/access/request-otp` *(cross-device 6-digit email OTP challenge via Resend)*
+- `POST /api/orders/[token]/access/request-otp` *(cross-device 6-digit email OTP challenge via Gmail SMTP)*
 - `POST /api/orders/[token]/access/verify-otp` *(verifies OTP and sets device-bound buyer cookie)*
 - `POST /api/orders/[token]/verify-paystack` *(idempotent callback verification)*
 - `POST /api/orders/[token]/refund` *(requires device-bound buyer cookie)*
@@ -426,11 +426,10 @@ ESCROW_SECRET="S..."
 ADMIN_EMAIL="admin@example.com"
 
 # Transactional Email — optional in local dev, one provider required for cross-device buyer OTP in production.
-# Gmail SMTP (interim, ~500/day) takes priority over Resend when both are set.
+# Gmail SMTP with a Google App Password (~500 recipients/day). The same credentials
+# go into Neon Console → Auth → Custom SMTP for seller password reset & sign-in codes.
 GMAIL_SMTP_USER="you@gmail.com"
 GMAIL_SMTP_APP_PASSWORD="xxxx xxxx xxxx xxxx"
-RESEND_API_KEY="re_..."
-RESEND_FROM_EMAIL="EscrowPay <no-reply@yourdomain.com>"  # must be a Resend-verified domain in production
 ```
 
 ---
@@ -438,7 +437,7 @@ RESEND_FROM_EMAIL="EscrowPay <no-reply@yourdomain.com>"  # must be a Resend-veri
 ## 9. Security & Reliability Guardrails
 
 1. **No User Private Keys in Postgres:** Vendor and buyer Stellar private keys live strictly inside Privy's TEE; our DB only stores `stellarPublic` and `privyWalletId`.
-2. **Device-Bound Buyer Order Access:** `POST /api/orders` sets an `HttpOnly`, `SameSite=Lax` HMAC-signed cookie (`src/server/orders/buyer-access.ts`). Opening `/o/[token]` from an unrecognized browser hides buyer PII, release codes, and dispute/refund controls behind a 6-digit Email OTP challenge (`request-otp` / `verify-otp`). Both `POST /api/orders/[token]/dispute` and `POST /api/orders/[token]/refund` enforce the cookie server-side. OTP emails go out via `src/server/email.ts` (Gmail SMTP App Password first, then Resend); with Resend, production requires `RESEND_FROM_EMAIL` on a verified custom domain (the `onboarding@resend.dev` sandbox sender is rejected). Production never falls back to console OTPs.
+2. **Device-Bound Buyer Order Access:** `POST /api/orders` sets an `HttpOnly`, `SameSite=Lax` HMAC-signed cookie (`src/server/orders/buyer-access.ts`). Opening `/o/[token]` from an unrecognized browser hides buyer PII, release codes, and dispute/refund controls behind a 6-digit Email OTP challenge (`request-otp` / `verify-otp`). Both `POST /api/orders/[token]/dispute` and `POST /api/orders/[token]/refund` enforce the cookie server-side. OTP emails go out via `src/server/email.ts` over Gmail SMTP with a Google App Password (`GMAIL_SMTP_USER` + `GMAIL_SMTP_APP_PASSWORD`). Production never falls back to console OTPs.
 3. **Verified Paystack Events Only:** `/api/webhooks/paystack` verifies `x-paystack-signature` using `crypto.timingSafeEqual` against the raw request body, and both webhook + callback verify exact `amount` (in kobo) and `currency === "NGN"` before minting/escrowing.
 4. **Race-Safe Idempotency:** `PENDING_PAYMENT -> PROCESSING_PAYMENT` atomic conditional update prevents simultaneous Paystack webhook + redirect callback from double-minting or creating duplicate Claimable Balances.
 5. **Release Code Protection:** Verified with `HMAC-SHA256` + `crypto.timingSafeEqual`, locked after 5 failed vendor attempts (`releaseAttempts >= 5`), while `codeEnc` lets the buyer reliably view their code across mobile browser reloads.
